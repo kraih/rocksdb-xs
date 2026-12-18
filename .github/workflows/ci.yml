@@ -1,0 +1,177 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  schedule:
+    # Weekly, so new RocksDB releases in Tumbleweed are noticed before users notice them
+    - cron: '23 4 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  suse:
+    name: "${{ matrix.name }}"
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Oldest supported RocksDB (9.6.1)
+          - name: openSUSE Leap 16.0
+            image: registry.opensuse.org/opensuse/leap:16.0
+            coverage: false
+          # Newest RocksDB
+          - name: openSUSE Tumbleweed
+            image: registry.opensuse.org/opensuse/tumbleweed:latest
+            coverage: true
+    steps:
+      - name: Install dependencies
+        run: >
+          zypper -n install --no-recommends git tar gzip gcc make perl rocksdb-devel valgrind
+          perl-Test-Pod perl-Test-Pod-Coverage
+
+      - uses: actions/checkout@v4
+
+      - name: Missing RocksDB is reported as NA, not FAIL
+        run: |
+          ROCKSDB_PREFIX=/nonexistent perl Makefile.PL
+          test ! -e Makefile
+
+      - name: Build
+        run: perl Makefile.PL && make
+
+      - name: Test
+        run: make test
+
+      - name: Author tests
+        run: prove -b xt/
+
+      # A failure prints the seed, so it can be repeated
+      - name: Random operations with new seeds
+        if: github.event_name == 'schedule'
+        env:
+          RDBX_RANDOM_SEEDS: 100
+        run: RDBX_RANDOM_SEED="$(date +%s)" prove -b xt/random.t
+
+      - name: Manifest is in sync
+        run: >
+          perl -MExtUtils::Manifest=manicheck,filecheck
+          -e 'my @m = manicheck; my @e = filecheck; die "MANIFEST out of sync\n" if @m || @e;'
+
+      - name: No memory errors or leaks (valgrind)
+        env:
+          PERL_DESTRUCT_LEVEL: 2
+        run: >
+          valgrind --quiet --leak-check=full --errors-for-leak-kinds=definite --error-exitcode=1
+          perl -Mblib xt/leak-workload.pl 1
+
+      # Leaks are covered above, and t/07-cf.t triggers a deliberate one
+      - name: No memory errors in the tests (valgrind)
+        run: >
+          prove -j 4 -e 'valgrind --quiet --leak-check=no --error-exitcode=1 perl -Mblib'
+          $(ls t/*.t | grep -v 21-fork)
+
+      - name: No memory errors with random operations (valgrind)
+        env:
+          RDBX_RANDOM_WRAPPER: valgrind --quiet --leak-check=no --error-exitcode=1
+          RDBX_RANDOM_SEEDS: 1
+          RDBX_RANDOM_STEPS: 150
+        run: prove -b xt/random.t
+
+      - name: C line coverage of at least 90%
+        if: matrix.coverage
+        run: |
+          make clean
+          perl Makefile.PL OPTIMIZE='-O0 -g --coverage' LDDLFLAGS="$(perl -MConfig -e 'print $Config{lddlflags}') --coverage"
+          make
+          make test
+          gcov rocksdbxs.c | tee gcov.txt
+          perl -ne 'if (/^File .rocksdbxs\.c./ .. /Lines executed/) { if (/Lines executed:([\d.]+)%/) { print "coverage $1%\n"; exit($1 >= 90 ? 0 : 1) } }' gcov.txt
+
+  perl-versions:
+    name: "perl ${{ matrix.perl }} with RocksDB 9.6.1 from source"
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        perl: ['5.16', '5.24', '5.32', '5.38', '5.42']
+    env:
+      ROCKSDB_VERSION: 9.6.1
+      ROCKSDB_PREFIX: ${{ github.workspace }}/../rocksdb
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache RocksDB
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/../rocksdb
+          key: rocksdb-${{ env.ROCKSDB_VERSION }}-${{ runner.os }}-v1
+
+      # Built into a custom prefix without pkg-config, which also tests ROCKSDB_PREFIX discovery and rpath handling
+      - name: Build RocksDB
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          curl -sfL https://github.com/facebook/rocksdb/archive/refs/tags/v$ROCKSDB_VERSION.tar.gz | tar xz
+          cmake -S rocksdb-$ROCKSDB_VERSION -B rocksdb-build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=$ROCKSDB_PREFIX -DCMAKE_INSTALL_LIBDIR=lib -DPORTABLE=1 -DFAIL_ON_WARNINGS=OFF \
+            -DWITH_TESTS=OFF -DWITH_TOOLS=OFF -DWITH_BENCHMARK_TOOLS=OFF -DWITH_CORE_TOOLS=OFF -DWITH_GFLAGS=OFF \
+            -DROCKSDB_BUILD_SHARED=ON
+          cmake --build rocksdb-build -j "$(nproc)"
+          cmake --install rocksdb-build
+          rm -rf rocksdb-$ROCKSDB_VERSION rocksdb-build
+
+      - uses: shogo82148/actions-setup-perl@v1
+        with:
+          perl-version: ${{ matrix.perl }}
+
+      - name: Build
+        run: perl Makefile.PL && make
+
+      - name: Test
+        run: make test
+
+  debian:
+    name: Debian trixie (pkg-config discovery)
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates gcc make perl pkg-config librocksdb-dev \
+            libtest-pod-perl libtest-pod-coverage-perl
+
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: perl Makefile.PL && make
+
+      - name: Test
+        run: make test
+
+      - name: Author tests
+        run: prove -b xt/
+
+  macos:
+    name: macOS (Homebrew)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install RocksDB
+        run: brew install rocksdb
+
+      - uses: shogo82148/actions-setup-perl@v1
+        with:
+          perl-version: latest
+
+      - name: Build
+        run: perl Makefile.PL && make
+
+      - name: Test
+        run: make test
