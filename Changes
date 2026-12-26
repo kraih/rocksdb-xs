@@ -1,4 +1,6 @@
 Revision history for RocksDB::XS
 
+0.02  unreleased
+
 0.01  2026-12-26
         - First release.
