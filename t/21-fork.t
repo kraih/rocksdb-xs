@@ -52,7 +52,8 @@ subtest 'children that do not use RocksDB exit normally' => sub {
   ($exit, $signal, $output) = in_child(sub { print 'x'; exit 42 });
   is_deeply [$exit, $signal, $output], [42, 0, 'x'], 'exit status is kept';
 
-  ($exit, $signal, $output) = in_child(sub { die "oops\n" });
+  # Without a reset the exit status is a leftover $! or $?, which differs between versions of Perl
+  ($exit, $signal, $output) = in_child(sub { $! = $? = 0; die "oops\n" });
   is_deeply [$exit, $signal, $output], [255, 0, "oops\n"], 'die';
 
   ($exit, $signal, $output) = in_child(sub {
