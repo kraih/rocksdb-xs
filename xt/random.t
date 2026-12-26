@@ -756,6 +756,13 @@ sub step_reader {
   step_write() for 1 .. 5;
   step_flush() if chance(0.5);
   call($reader, 'try_catch_up_with_primary');
+
+  # Older versions can replay writes that the primary has already flushed, and then apply merges twice or return old
+  # values. A new secondary has to be right.
+  if (version->parse(RocksDB::XS->rocksdb_version) < version->parse('11.10.0')) {
+    undef $reader;
+    $reader = open_db("$dir/db", %args, secondary => "$dir/secondary");
+  }
   compare($reader, 'secondary');
 }
 

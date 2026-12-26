@@ -94,7 +94,8 @@ jobs:
 
   perl-versions:
     name: "perl ${{ matrix.perl }} with RocksDB 9.6.1 from source"
-    runs-on: ubuntu-latest
+    # RocksDB 9.6.1 does not compile with the newer GCC of later releases
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:

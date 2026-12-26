@@ -529,6 +529,7 @@ static void rdbx_add_cf(pTHX_ rdbx_db *d, const char *name, rocksdb_column_famil
   f->cf      = cf;
   f->name    = savepv(name);
   f->dropped = 0;
+  f->iters   = 0;
   f->merges  = rdbx_names_merge(optstr, d->merge_base);
   f->reverse = rdbx_names_reverse(optstr, d->reverse_base);
 }
@@ -1279,6 +1280,13 @@ SV *rdbx_create_column_family(pTHX_ rdbx_handle *h, const char *name, const char
   return rdbx_new_handle(aTHX_ d, d->ncf - 1);
 }
 
+/* RocksDB before 11.2 uses the handle whenever an iterator seeks, so it stays until the last one is gone */
+static void rdbx_free_dropped(rdbx_family *f) {
+  if (!f->dropped || f->iters > 0) return;
+  rocksdb_column_family_handle_destroy(f->cf);
+  f->cf = NULL;
+}
+
 void rdbx_drop_column_family(pTHX_ rdbx_handle *h, rdbx_handle *cfh) {
   rdbx_db                        *d   = h->d;
   char                           *err = NULL;
@@ -1289,15 +1297,14 @@ void rdbx_drop_column_family(pTHX_ rdbx_handle *h, rdbx_handle *cfh) {
   if (cfh->d != d) rdbx_croak(aTHX_ "column family belongs to a different database");
   if (cfh->idx == 0) rdbx_croak(aTHX_ "the default column family cannot be dropped");
   cf = rdbx_cf(aTHX_ cfh);
-  /* RocksDB only deletes the data once the handle is gone. Plain iterators keep what they need themselves, but
-   * transaction iterators point at the handle, so it can only go while none are open. */
+  /* RocksDB only deletes the data once the handle is gone. Transaction iterators use handles too, but we do not
+   * track which, so none may be open. */
   if (d->txn_iters > 0)
     rdbx_croak(aTHX_ "cannot drop column family, %d transaction iterator(s) still use the database", d->txn_iters);
   rocksdb_drop_column_family(d->db, cf, &err);
   if (err) rdbx_throw(aTHX_ err);
-  rocksdb_column_family_handle_destroy(cf);
-  d->families[cfh->idx].cf      = NULL;
   d->families[cfh->idx].dropped = 1;
+  rdbx_free_dropped(&d->families[cfh->idx]);
 }
 
 SV *rdbx_column_families(pTHX_ rdbx_handle *h) {
@@ -1437,6 +1444,7 @@ static SV *rdbx_new_iter(pTHX_ rdbx_db *d, rdbx_txn *t, rocksdb_column_family_ha
   }
   else {
     it->it = rocksdb_create_iterator_cf(d->db, it->ro, cf);
+    d->families[idx].iters++;
   }
   rdbx_pin(d);
   return rdbx_wrap(aTHX_ it, RDBX_T_ITER, CLASS_ITER);
@@ -1453,6 +1461,10 @@ void rdbx_iter_free(pTHX_ rdbx_iter *it) {
   if (!rdbx_forked(d)) {
     rocksdb_iter_destroy(it->it);
     rocksdb_readoptions_destroy(it->ro);
+    if (!it->txn) {
+      d->families[it->idx].iters--;
+      rdbx_free_dropped(&d->families[it->idx]);
+    }
   }
   Safefree(it->lower);
   Safefree(it->upper);
@@ -1572,7 +1584,6 @@ void rdbx_iter_refresh(pTHX_ rdbx_iter *it) {
   char *err = NULL;
   rdbx_iter_check(aTHX_ it);
   if (it->snap || it->txn) rdbx_croak(aTHX_ "only iterators without a snapshot or transaction can be refreshed");
-  /* RocksDB 9.6 goes through the column family handle here, which is destroyed by then */
   if (it->d->families[it->idx].dropped)
     rdbx_croak(aTHX_ "column family '%s' has been dropped", it->d->families[it->idx].name);
   rocksdb_iter_refresh(it->it, &err);

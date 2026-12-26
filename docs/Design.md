@@ -183,12 +183,12 @@ What the guards are for, and what can only be documented:
   are larger than that on their own (and the C API drops that error for batches). If both together are larger, it writes past
   its buffer and crashes, and does so again whenever the log is replayed, so the database cannot be opened anymore (seen with
   RocksDB 11.14). All writes check the combined size first. `xt/large.t` tests it, which needs a lot of memory.
-- **Refreshing iterators of dropped column families.** RocksDB 9.6 uses the column family handle in `Refresh()`, which
-  is destroyed when dropping, so `refresh` croaks. Everything else keeps working on such iterators.
+- **Iterators of dropped column families.** They keep working, except for `refresh`, which croaks. RocksDB before 11.2
+  uses the column family handle whenever they seek, so it is only destroyed together with the last of them.
 - **Dropped column families on transaction databases.** Transaction iterators keep a raw pointer to the column
   family handle (for merges in the transaction's own writes), while RocksDB only deletes a dropped column family's
   data once its handle is destroyed. Keeping handles until close would never free the disk space of a long running
-  process, so `drop_column_family` croaks while transaction iterators are open and destroys the handle right away.
+  process, so `drop_column_family` croaks while transaction iterators are open.
 - **Ingestion and TTL.** TTL databases append a 4-byte timestamp to every value on write and strip it on read.
   Ingested files bypass the write path, so reads would silently return values missing their last 4 bytes (or
   `Corruption` for short ones). `ingest` croaks on TTL databases.
@@ -221,6 +221,10 @@ ingested. So it is only documented, and `xt/random.t` avoids it.
 
 Opening a read-only instance while the writer replaces files can fail with `Corruption` or miss recent writes. Nothing
 is lost and opening again works, so this is only documented too. Secondary instances did not show the problem.
+
+Secondary instances catching up with RocksDB before 11.10 can replay writes that the primary has already flushed, and
+then return merges applied twice or old values. The stored data is fine and a new secondary is right, so this is only
+documented. `xt/random.t` opens a new one with these versions.
 
 Tailing iterators can very rarely return a merge applied twice while RocksDB compacts in the background. The stored data
 is fine and a new iterator is right, so there is no guard. `xt/random.t` allows it once.

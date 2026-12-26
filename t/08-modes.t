@@ -115,10 +115,18 @@ subtest 'ttl with values written without it' => sub {
   my $ttl = RocksDB::XS->open("$dir/short", ttl => 3600);
   eval { $ttl->get('a') };
   is ref $@ && $@->code, 'Corruption', 'get';
-  my $it = $ttl->iterator;
-  $it->seek_to_first;
-  eval { $it->value };
-  is ref $@ && $@->code, 'Corruption', 'iterator';
+  $ttl->close;
+
+  # Its own process, because RocksDB aborts if it was built with assertions, like in Debian
+  my $code = <<'EOF';
+open STDERR, '>&', \*STDOUT;
+my $it = RocksDB::XS->open(shift, ttl => 3600)->iterator;
+$it->seek_to_first;
+eval { $it->value };
+print ref $@ && $@->code;
+EOF
+  open my $fh, '-|', $^X, (map {"-I$_"} @INC), '-MRocksDB::XS', '-e', $code, "$dir/short" or die $!;
+  like join('', <$fh>), qr/^Corruption|Assertion.*SanityCheckTimestamp/m, 'iterator';
 };
 
 subtest 'destroy and repair' => sub {

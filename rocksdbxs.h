@@ -36,9 +36,10 @@ enum { RDBX_T_HANDLE, RDBX_T_BATCH, RDBX_T_ITER, RDBX_T_SNAP, RDBX_T_TXN, RDBX_T
 #define RDBX_SECONDARY 2
 
 typedef struct {
-  rocksdb_column_family_handle_t *cf; /* NULL once dropped or closed */
+  rocksdb_column_family_handle_t *cf; /* NULL once closed, or dropped and no longer used by iterators */
   char *name;
   int dropped;
+  int iters;   /* open iterators, except those of transactions */
   int merges;  /* has a merge operator */
   int reverse; /* sorted by the reverse bytewise comparator */
 } rdbx_family;

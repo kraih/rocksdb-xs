@@ -27,6 +27,7 @@ sub in_child {
   local $SIG{ALRM} = sub { kill 'KILL', $pid; die "child hangs\n" };
   alarm 60;
   my $output = do { local $/; <$reader> };
+  $output =~ s/CreateIOUring failed.*\n//g;    # RocksDB prints this in containers that do not allow io_uring
   waitpid $pid, 0;
   alarm 0;
   return ($? >> 8, $? & 127, $output);
@@ -133,7 +134,7 @@ EOF
   for my $method (qw(repair destroy)) {
     RocksDB::XS->open("$dir/$method", options => {create_if_missing => 1})->put('a', 1);
     open my $fh, '-|', $^X, (map {"-I$_"} @INC), '-MRocksDB::XS', '-e', $code, $method, "$dir/$method" or die $!;
-    is join('', <$fh>), "3/0\n4/0\n", "$method: clean exit and clear error";
+    is join('', grep { !/^CreateIOUring failed/ } <$fh>), "3/0\n4/0\n", "$method: clean exit and clear error";
   }
 };
 
@@ -151,7 +152,7 @@ unless ($pid) {
 waitpid $pid, 0;
 EOC
   open my $fh, '-|', $^X, (map {"-I$_"} @INC), '-MRocksDB::XS', '-e', $code, "$dir/failed" or die $!;
-  is join('', <$fh>), "opened\n", 'child can open databases';
+  is join('', grep { !/^CreateIOUring failed/ } <$fh>), "opened\n", 'child can open databases';
 };
 
 done_testing;

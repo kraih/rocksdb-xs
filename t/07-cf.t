@@ -134,6 +134,11 @@ subtest 'drop frees disk space' => sub {
   $it->seek_to_first;
   $db->drop_column_family($day2);
   is $it->key, 'k1', 'iterator still works after drop';
+  $db->create_column_family("reuses memory $_") for 1 .. 5;
+  $it->seek('k2');
+  is $it->key, 'k2', 'seek after drop';
+  $it->seek_for_prev('k1');
+  is $it->key, 'k1', 'seek_for_prev after drop';
   eval { $it->refresh };
   like $@, qr/column family 'day2' has been dropped/, 'but cannot be refreshed';
   undef $it;

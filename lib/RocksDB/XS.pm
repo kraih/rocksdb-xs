@@ -761,7 +761,9 @@ their copies would lack all data the writer has not flushed yet.
 
   $secondary->try_catch_up_with_primary;
 
-Makes a secondary instance catch up with the primary.
+Makes a secondary instance catch up with the primary. With RocksDB older than 11.10, reads can be wrong afterwards if
+the primary has flushed data in the meantime: merges are applied twice, or old values returned. The stored data is fine,
+and opening the secondary again instead of catching up avoids it.
 
 =head2 begin_transaction
 

@@ -20,6 +20,7 @@ sub run_perl {
     die "exec: $!";
   }
   my $output = do { local $/; <$fh> };
+  $output =~ s/CreateIOUring failed.*\n//g;    # RocksDB prints this in containers that do not allow io_uring
   close $fh;
   return ($? >> 8, $? & 127, $output);
 }
